@@ -1,11 +1,15 @@
 import { SITE_CONFIG, isSupabaseConfigured } from "./config.js";
 import { supabase } from "./supabaseClient.js";
 import {
+  buildCleanShopeeUrl,
+  buildShopeeAffiliateUrl,
   escapeHtml,
+  extractShopAndItemId,
   formatDateTimeVN,
   formatVND,
   getPriceTrendMeta,
   sanitizeHttpUrl,
+  sanitizeSubId,
   showToast,
 } from "./utils.js";
 
@@ -22,6 +26,19 @@ const els = {
   logoutBtn: document.getElementById("logout-btn"),
   notAdminWarning: document.getElementById("not-admin-warning"),
   notAdminUid: document.getElementById("not-admin-uid"),
+  affiliateIdForm: document.getElementById("affiliate-id-form"),
+  affiliateIdInput: document.getElementById("affiliate-id-input"),
+  saveAffiliateIdBtn: document.getElementById("save-affiliate-id-btn"),
+  affiliateIdStatus: document.getElementById("affiliate-id-status"),
+  quickLinkForm: document.getElementById("quick-link-form"),
+  quickLinkInput: document.getElementById("quick-link-input"),
+  quickSubIdInput: document.getElementById("quick-subid-input"),
+  quickGenBtn: document.getElementById("quick-gen-btn"),
+  quickLinkResult: document.getElementById("quick-link-result"),
+  quickCleanUrl: document.getElementById("quick-clean-url"),
+  quickAffiliateOutput: document.getElementById("quick-affiliate-output"),
+  quickCopyBtn: document.getElementById("quick-copy-btn"),
+  quickSaveBtn: document.getElementById("quick-save-btn"),
   addProductForm: document.getElementById("add-product-form"),
   shopeeUrlInput: document.getElementById("shopee-url-input"),
   categoryInput: document.getElementById("product-category-input"),
@@ -50,6 +67,8 @@ const els = {
 };
 
 let cachedProducts = [];
+let currentAffiliateId = "";
+let quickResolvedState = { cleanUrl: "", subId: "admin" };
 
 function populateCategories() {
   els.categoryInput.innerHTML = SITE_CONFIG.defaultCategories
@@ -221,10 +240,21 @@ function renderProductsTable(items) {
 async function loadAdminData() {
   if (!supabase) return;
 
-  const [productsRes, logsRes] = await Promise.all([
+  const [productsRes, logsRes, settingRes] = await Promise.all([
     supabase.from("products").select("*").order("created_at", { ascending: false }),
     supabase.from("sync_logs").select("*").order("created_at", { ascending: false }).limit(8),
+    supabase.from("app_settings").select("value, updated_at").eq("key", "shopee_affiliate_id").maybeSingle(),
   ]);
+
+  if (!settingRes.error && settingRes.data) {
+    currentAffiliateId = (settingRes.data.value ?? "").trim();
+    els.affiliateIdInput.value =
+      currentAffiliateId === "THAY_AFFILIATE_ID_CUA_BAN_VAO_DAY" ? "" : currentAffiliateId;
+    els.affiliateIdStatus.textContent =
+      currentAffiliateId && currentAffiliateId !== "THAY_AFFILIATE_ID_CUA_BAN_VAO_DAY"
+        ? `Đang dùng ID: ${currentAffiliateId} (Cập nhật: ${formatDateTimeVN(settingRes.data.updated_at)})`
+        : "Chưa thiết lập Affiliate ID thật — hệ thống đang dùng link gốc tạm thời.";
+  }
 
   if (productsRes.error) {
     showToast(`Lỗi tải sản phẩm: ${productsRes.error.message}`, "error");
@@ -301,6 +331,106 @@ function bindEvents() {
     if (!supabase) return;
     await supabase.auth.signOut();
     showToast("Đã đăng xuất.", "info");
+  });
+
+  els.affiliateIdForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!supabase) return;
+
+    const newId = els.affiliateIdInput.value.trim();
+    if (!newId) return;
+
+    els.saveAffiliateIdBtn.disabled = true;
+    els.saveAffiliateIdBtn.textContent = "Đang lưu...";
+    try {
+      const { error } = await supabase
+        .from("app_settings")
+        .upsert({ key: "shopee_affiliate_id", value: newId }, { onConflict: "key" });
+      if (error) throw error;
+
+      currentAffiliateId = newId;
+      els.affiliateIdStatus.textContent = `Đã lưu ID: ${newId}`;
+      showToast("Đã cập nhật Shopee Affiliate ID!", "success");
+    } catch (err) {
+      showToast(`Lỗi lưu Affiliate ID: ${err.message}`, "error");
+    } finally {
+      els.saveAffiliateIdBtn.disabled = false;
+      els.saveAffiliateIdBtn.textContent = "Lưu ID";
+    }
+  });
+
+  els.quickLinkForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!supabase) return;
+
+    const rawUrl = els.quickLinkInput.value.trim();
+    const rawSubId = els.quickSubIdInput.value.trim() || "admin";
+    const safeSubId = sanitizeSubId(rawSubId, "admin");
+    if (!rawUrl) return;
+
+    els.quickGenBtn.disabled = true;
+    els.quickGenBtn.textContent = "Đang tạo...";
+    try {
+      const directIds = extractShopAndItemId(rawUrl);
+      let cleanUrl = "";
+      let affiliateUrl = "";
+
+      if (directIds) {
+        cleanUrl = buildCleanShopeeUrl(directIds.shopId, directIds.itemId);
+        affiliateUrl = buildShopeeAffiliateUrl(cleanUrl, currentAffiliateId, safeSubId);
+      } else {
+        const { data, error } = await supabase.functions.invoke("check-product-link", {
+          body: { action: "resolve", url: rawUrl, sub_id: safeSubId },
+        });
+        if (error) throw error;
+        if (data?.error) throw new Error(data.error);
+        cleanUrl = data.clean_url;
+        affiliateUrl = data.affiliate_url;
+      }
+
+      quickResolvedState = { cleanUrl, subId: safeSubId };
+      els.quickCleanUrl.textContent = cleanUrl;
+      els.quickAffiliateOutput.value = affiliateUrl;
+      els.quickLinkResult.classList.remove("hidden");
+      showToast("Đã tạo link an_redir sạch!", "success");
+    } catch (err) {
+      showToast(err.message || "Không thể tạo link từ URL này.", "error");
+    } finally {
+      els.quickGenBtn.disabled = false;
+      els.quickGenBtn.textContent = "Tạo link";
+    }
+  });
+
+  els.quickCopyBtn.addEventListener("click", async () => {
+    const val = els.quickAffiliateOutput.value;
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast("Đã sao chép link Affiliate!", "success");
+    } catch {
+      els.quickAffiliateOutput.select();
+      showToast("Hãy bấm Ctrl+C để copy.", "warning");
+    }
+  });
+
+  els.quickSaveBtn.addEventListener("click", async () => {
+    if (!supabase || !quickResolvedState.cleanUrl) return;
+    els.quickSaveBtn.disabled = true;
+    els.quickSaveBtn.textContent = "Đang lưu...";
+    try {
+      const { data, error } = await supabase.functions.invoke("add-product", {
+        body: { url: quickResolvedState.cleanUrl, sub_id: quickResolvedState.subId },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      showToast("Đã lưu sản phẩm lên trang chủ!", "success");
+      await loadAdminData();
+    } catch (err) {
+      showToast(err.message || "Lỗi khi lưu sản phẩm.", "error");
+    } finally {
+      els.quickSaveBtn.disabled = false;
+      els.quickSaveBtn.textContent = "Lưu lên trang chủ";
+    }
   });
 
   els.manualToggle.addEventListener("click", () => {

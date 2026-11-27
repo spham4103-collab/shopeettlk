@@ -32,6 +32,7 @@ const els = {
   productCurrentPrice: document.getElementById("product-current-price"),
   productOriginalPrice: document.getElementById("product-original-price"),
   productLastSynced: document.getElementById("product-last-synced"),
+  pricePendingBanner: document.getElementById("price-pending-banner"),
   productAdviceBox: document.getElementById("product-advice-box"),
   productAdviceText: document.getElementById("product-advice-text"),
   buyShopeeBtn: document.getElementById("buy-shopee-btn"),
@@ -112,8 +113,15 @@ function renderProductInfo(product, history) {
     product.rating_star > 0 ? `★ ${Number(product.rating_star).toFixed(1)}` : "";
   els.productSold.textContent = `Đã bán ${formatCompactNumber(product.sold_count)}`;
 
-  els.productCurrentPrice.textContent = formatVND(product.current_price);
-  if (product.original_price && Number(product.original_price) > Number(product.current_price)) {
+  const currPrice = Number(product.current_price) || 0;
+  if (currPrice > 0) {
+    els.productCurrentPrice.textContent = formatVND(currPrice);
+    els.pricePendingBanner.classList.add("hidden");
+  } else {
+    els.productCurrentPrice.textContent = "Đang cập nhật...";
+    els.pricePendingBanner.classList.remove("hidden");
+  }
+  if (product.original_price && Number(product.original_price) > currPrice) {
     els.productOriginalPrice.textContent = formatVND(product.original_price);
   } else {
     els.productOriginalPrice.textContent = "";
@@ -121,15 +129,18 @@ function renderProductInfo(product, history) {
   els.productLastSynced.textContent = `Cập nhật: ${formatDateTimeVN(product.last_synced_at)}`;
 
   els.productAdviceBox.className = `rounded-xl p-4 border text-sm flex items-start gap-2.5 ${trendMeta.badgeClass}`;
-  els.productAdviceText.textContent = trendMeta.advice;
+  els.productAdviceText.textContent =
+    currPrice > 0
+      ? trendMeta.advice
+      : "Sản phẩm vừa được thêm vào hệ thống. Giá và biểu đồ lịch sử sẽ tự động hiển thị sau lượt đồng bộ kế tiếp.";
 
   const affiliateUrl = sanitizeHttpUrl(product.affiliate_url || product.original_url, "#");
   els.buyShopeeBtn.href = affiliateUrl;
 
-  els.kpiCurrent.textContent = formatVND(product.current_price);
-  els.kpiMin.textContent = formatVND(product.min_price);
-  els.kpiAvg.textContent = formatVND(product.avg_price);
-  els.kpiMax.textContent = formatVND(product.max_price);
+  els.kpiCurrent.textContent = currPrice > 0 ? formatVND(currPrice) : "Đang cập nhật";
+  els.kpiMin.textContent = Number(product.min_price) > 0 ? formatVND(product.min_price) : "Đang cập nhật";
+  els.kpiAvg.textContent = Number(product.avg_price) > 0 ? formatVND(product.avg_price) : "Đang cập nhật";
+  els.kpiMax.textContent = Number(product.max_price) > 0 ? formatVND(product.max_price) : "Đang cập nhật";
 
   if (history.length) {
     const minEntry = history.reduce((best, cur) =>

@@ -1,6 +1,7 @@
 # ShopeeTrack — Website Tổng Hợp Deal Shopee Affiliate &amp; Theo Dõi Lịch Sử Giá
 
-Hệ thống web theo dõi lịch sử biến động giá sản phẩm Shopee (mô hình BeeCost / MuaThôngMinh) kết hợp tự động tạo link Shopee Affiliate, chạy thuần Frontend tĩnh (HTML5 + Tailwind CSS CDN + Vanilla JS ES Modules + Chart.js) trên **GitHub Pages / Netlify**, Backend **Supabase** (PostgreSQL + Auth + Edge Functions) và đồng bộ giá tự động bằng **GitHub Actions**.
+- **Tạo link Affiliate chuẩn `an_redir` (KHÔNG cần Shopee Open API):** Tự động làm sạch URL gốc (`https://shopee.vn/product/{shop_id}/{item_id}`), xóa toàn bộ tracking rác và gắn `affiliate_id` + `sub_id` từ bảng `app_settings`.
+- **Script đồng bộ giá Python (`scripts/sync_prices.py`):** Chạy từ máy cá nhân (IP Việt Nam) hoặc Task Scheduler / VPS để cập nhật giá thực tế cho các sản phẩm `is_active = true` hoặc `current_price = 0`.
 
 ---
 
@@ -59,32 +60,27 @@ Hệ thống web theo dõi lịch sử biến động giá sản phẩm Shopee (
    export const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
    ```
 
-### Bước 4: Deploy Supabase Edge Functions &amp; Thiết lập Secrets
-Cài [Supabase CLI](https://supabase.com/docs/guides/cli) và đăng nhập từ thư mục gốc dự án:
-
-```bash
-supabase login
-supabase link --project-ref YOUR_PROJECT_REF
-```
-
-Thiết lập các biến môi trường bí mật (Secrets) cho Edge Functions:
-```bash
-supabase secrets set \
-  SHOPEE_APP_ID="YOUR_SHOPEE_AFFILIATE_APP_ID" \
-  SHOPEE_APP_SECRET="YOUR_SHOPEE_AFFILIATE_APP_SECRET" \
-  CRON_SECRET="MOT_CHUOI_BI_MAT_NGAU_NHIEN_DAI"
-```
-
-> **Lưu ý:** `SUPABASE_URL`, `SUPABASE_ANON_KEY` và `SUPABASE_SERVICE_ROLE_KEY` được Supabase tự động inject sẵn vào Edge Functions.
-
-Deploy 3 Edge Functions:
+### Bước 4: Cấu hình Shopee Affiliate ID &amp; Deploy Edge Functions
+1. Đăng nhập trang Quản trị (`admin.html`) và nhập **Shopee Affiliate ID** của bạn vào ô cấu hình ở đầu trang (hoặc sửa trực tiếp trong bảng `public.app_settings`).
+2. Deploy 3 Edge Functions (`--no-verify-jwt`):
 ```bash
 supabase functions deploy add-product --no-verify-jwt
 supabase functions deploy check-product-link --no-verify-jwt
 supabase functions deploy sync-prices --no-verify-jwt
 ```
 
-> Vì sao dùng `--no-verify-jwt`? Cả hai function đều tự xác thực bảo mật chặt chẽ bên trong code (`add-product` kiểm tra `auth.getUser()` + bảng `public.admin_users`; `sync-prices` kiểm tra `x-cron-secret` hoặc tài khoản Admin), giúp tránh lỗi gateway khi bạn dùng GitHub Actions hoặc key mới của Supabase.
+### Bước 5: Đồng bộ giá tự động bằng Python (`scripts/sync_prices.py`)
+Chạy trực tiếp trên máy cá nhân (tận dụng IP mạng Việt Nam để hạn chế bị Shopee chặn):
+```bash
+cd d:\MCP_Servers\shopee-price-tracker
+pip install -r scripts/requirements.txt
+cp scripts/.env.example scripts/.env
+# Điền SUPABASE_URL và SUPABASE_SERVICE_ROLE_KEY vào scripts/.env
+python scripts/sync_prices.py
+```
+Tùy chọn:
+- `python scripts/sync_prices.py --dry-run --limit 5` (chạy thử không ghi DB)
+- Cài đặt Windows Task Scheduler hoặc cron Linux chạy mỗi ngày 1–2 lần.
 
 ### Bước 5: Cấu hình GitHub Actions tự động đồng bộ giá
 1. Đẩy source code lên GitHub repository của bạn.

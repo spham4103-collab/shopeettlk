@@ -169,3 +169,52 @@ export function showToast(message, type = "info") {
     setTimeout(() => toast.remove(), 220);
   }, 3400);
 }
+
+export function sanitizeSubId(rawSubId, fallback = "web") {
+  if (!rawSubId || typeof rawSubId !== "string") return fallback;
+  const cleaned = rawSubId
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .split("-")
+    .map((part) => part.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, ""))
+    .filter(Boolean)
+    .slice(0, 5)
+    .join("-");
+  return cleaned || fallback;
+}
+
+export function extractShopAndItemId(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const matchDot = rawUrl.match(/-i\.(\d+)\.(\d+)/i);
+  if (matchDot) return { shopId: Number(matchDot[1]), itemId: Number(matchDot[2]) };
+
+  const matchPath = rawUrl.match(/\/product\/(\d+)\/(\d+)/i);
+  if (matchPath) return { shopId: Number(matchPath[1]), itemId: Number(matchPath[2]) };
+
+  try {
+    const parsed = new URL(rawUrl);
+    const shopId = parsed.searchParams.get("shopid") ?? parsed.searchParams.get("shopId");
+    const itemId = parsed.searchParams.get("itemid") ?? parsed.searchParams.get("itemId");
+    if (shopId && itemId && /^\d+$/.test(shopId) && /^\d+$/.test(itemId)) {
+      return { shopId: Number(shopId), itemId: Number(itemId) };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function buildCleanShopeeUrl(shopId, itemId) {
+  return `https://shopee.vn/product/${Number(shopId)}/${Number(itemId)}`;
+}
+
+export function buildShopeeAffiliateUrl(cleanUrl, affiliateId, subId = "web") {
+  const safeSubId = sanitizeSubId(subId, "web");
+  const cleanAffId = String(affiliateId ?? "").trim();
+  if (!cleanAffId || cleanAffId === "THAY_AFFILIATE_ID_CUA_BAN_VAO_DAY") {
+    return cleanUrl;
+  }
+  return `https://s.shopee.vn/an_redir?origin_link=${encodeURIComponent(cleanUrl)}&affiliate_id=${encodeURIComponent(cleanAffId)}&sub_id=${encodeURIComponent(safeSubId)}`;
+}

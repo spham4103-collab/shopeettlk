@@ -393,8 +393,14 @@ function renderLookupResult(product, affiliateUrl) {
   }
 
   els.lookupResultTitle.textContent = product.title;
-  els.lookupResultPrice.textContent = formatVND(product.current_price);
-  els.lookupResultStats.textContent = `Thấp nhất: ${formatVND(product.min_price)} • Trung bình: ${formatVND(product.avg_price)}`;
+  const currPrice = Number(product.current_price) || 0;
+  if (currPrice > 0) {
+    els.lookupResultPrice.textContent = formatVND(currPrice);
+    els.lookupResultStats.textContent = `Thấp nhất: ${formatVND(product.min_price)} • Trung bình: ${formatVND(product.avg_price)}`;
+  } else {
+    els.lookupResultPrice.textContent = "Đang cập nhật giá...";
+    els.lookupResultStats.textContent = "Link ưu đãi đã sẵn sàng! Giá chi tiết sẽ được đồng bộ ngay sau.";
+  }
 
   els.lookupChartBtn.href = `./product.html?item_id=${encodeURIComponent(product.item_id)}`;
   els.lookupBuyBtn.href = safeAffiliate;

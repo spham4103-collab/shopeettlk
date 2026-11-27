@@ -53,6 +53,21 @@ create policy "admin_users_select_own"
   using ((select auth.uid()) = user_id);
 
 -- ============================================================================
+-- 1B. BẢNG CẤU HÌNH ĐỘNG (app_settings) - Lưu shopee_affiliate_id
+-- ============================================================================
+create table if not exists public.app_settings (
+  key text primary key,
+  value text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+insert into public.app_settings (key, value)
+values ('shopee_affiliate_id', 'THAY_AFFILIATE_ID_CUA_BAN_VAO_DAY')
+on conflict (key) do nothing;
+
+alter table public.app_settings enable row level security;
+
+-- ============================================================================
 -- 2. BẢNG SẢN PHẨM (products)
 -- ============================================================================
 create table if not exists public.products (
@@ -186,6 +201,12 @@ create trigger trg_products_updated_at
   for each row
   execute function private.set_updated_at();
 
+drop trigger if exists trg_app_settings_updated_at on public.app_settings;
+create trigger trg_app_settings_updated_at
+  before update on public.app_settings
+  for each row
+  execute function private.set_updated_at();
+
 -- Tự động tính min_price, max_price, avg_price, discount_percent & price_trend
 -- mỗi khi có bản ghi mới trong price_history
 create or replace function private.recalculate_product_price_stats()
@@ -302,11 +323,41 @@ alter table public.sync_logs enable row level security;
 
 -- Cấp quyền cơ bản cho Data API (RLS sẽ kiểm soát chi tiết từng dòng)
 grant usage on schema public to anon, authenticated, service_role;
-grant select on public.products, public.price_history to anon;
-grant select, insert, update, delete on public.products, public.price_history, public.sync_logs to authenticated;
+grant select on public.products, public.price_history, public.app_settings to anon;
+grant select, insert, update, delete on public.products, public.price_history, public.sync_logs, public.app_settings to authenticated;
 grant select on public.admin_users to authenticated;
 grant all on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
+
+-- APP SETTINGS POLICIES
+drop policy if exists "app_settings_public_read" on public.app_settings;
+create policy "app_settings_public_read"
+  on public.app_settings
+  for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "app_settings_admin_insert" on public.app_settings;
+create policy "app_settings_admin_insert"
+  on public.app_settings
+  for insert
+  to authenticated
+  with check ((select private.is_admin()));
+
+drop policy if exists "app_settings_admin_update" on public.app_settings;
+create policy "app_settings_admin_update"
+  on public.app_settings
+  for update
+  to authenticated
+  using ((select private.is_admin()))
+  with check ((select private.is_admin()));
+
+drop policy if exists "app_settings_admin_delete" on public.app_settings;
+create policy "app_settings_admin_delete"
+  on public.app_settings
+  for delete
+  to authenticated
+  using ((select private.is_admin()));
 
 -- PRODUCTS POLICIES
 drop policy if exists "products_public_read_active" on public.products;

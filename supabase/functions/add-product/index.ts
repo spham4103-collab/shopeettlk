@@ -6,7 +6,6 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const SHOPEE_GRAPHQL_URL = "https://open-api.affiliate.shopee.vn/graphql";
 const ALLOWED_SHOPEE_HOSTS = [
   "shopee.vn",
   "www.shopee.vn",
@@ -21,29 +20,11 @@ interface AddProductRequest {
   category?: string;
   is_featured?: boolean;
   sub_id?: string;
-  // Optional fallback fields if Shopee API doesn't return an item or during local testing
   manual_title?: string;
   manual_price?: number;
   manual_original_price?: number;
   manual_image_url?: string;
   manual_shop_name?: string;
-}
-
-interface ShopeeProductOffer {
-  itemId?: string | number;
-  shopId?: string | number;
-  productName?: string;
-  price?: string | number;
-  priceMin?: string | number;
-  priceMax?: string | number;
-  imageUrl?: string;
-  productLink?: string;
-  offerLink?: string;
-  commissionRate?: string | number;
-  shopName?: string;
-  ratingStar?: string | number;
-  sales?: string | number;
-  soldCount?: string | number;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -56,6 +37,30 @@ function jsonResponse(body: unknown, status = 200): Response {
 function isAllowedShopeeHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return ALLOWED_SHOPEE_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+}
+
+function sanitizeSubId(rawSubId?: string, fallback = "admin"): string {
+  if (!rawSubId || typeof rawSubId !== "string") return fallback;
+  const cleaned = rawSubId
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .split("-")
+    .map((part) => part.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, ""))
+    .filter(Boolean)
+    .slice(0, 5)
+    .join("-");
+  return cleaned || fallback;
+}
+
+function buildAnRedirUrl(cleanUrl: string, affiliateId: string, subId = "admin"): string {
+  const safeSubId = sanitizeSubId(subId, "admin");
+  const cleanAffId = (affiliateId || "").trim();
+  if (!cleanAffId || cleanAffId === "THAY_AFFILIATE_ID_CUA_BAN_VAO_DAY") {
+    return cleanUrl;
+  }
+  return `https://s.shopee.vn/an_redir?origin_link=${encodeURIComponent(cleanUrl)}&affiliate_id=${encodeURIComponent(cleanAffId)}&sub_id=${encodeURIComponent(safeSubId)}`;
 }
 
 function slugify(text: string): string {
@@ -78,17 +83,10 @@ function parseNumericPrice(val: unknown): number | null {
 }
 
 function extractShopAndItemId(rawUrl: string): { shopId: number; itemId: number } | null {
-  // Format 1: https://shopee.vn/<slug>-i.<shopId>.<itemId>
   const matchDot = rawUrl.match(/-i\.(\d+)\.(\d+)/i);
-  if (matchDot) {
-    return { shopId: Number(matchDot[1]), itemId: Number(matchDot[2]) };
-  }
-  // Format 2: https://shopee.vn/product/<shopId>/<itemId>
+  if (matchDot) return { shopId: Number(matchDot[1]), itemId: Number(matchDot[2]) };
   const matchPath = rawUrl.match(/\/product\/(\d+)\/(\d+)/i);
-  if (matchPath) {
-    return { shopId: Number(matchPath[1]), itemId: Number(matchPath[2]) };
-  }
-  // Format 3: query params shopid/itemid
+  if (matchPath) return { shopId: Number(matchPath[1]), itemId: Number(matchPath[2]) };
   try {
     const parsed = new URL(rawUrl);
     const shopIdParam = parsed.searchParams.get("shopid") ?? parsed.searchParams.get("shopId");
@@ -102,235 +100,95 @@ function extractShopAndItemId(rawUrl: string): { shopId: number; itemId: number 
   return null;
 }
 
-async function resolveShopeeUrl(inputUrl: string): Promise<{ resolvedUrl: string; shopId: number; itemId: number }> {
+async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; shopId: number; itemId: number }> {
   let currentUrl = inputUrl.trim();
   if (!/^https?:\/\//i.test(currentUrl)) {
     currentUrl = `https://${currentUrl}`;
   }
 
-  let parsed = new URL(currentUrl);
+  const parsed = new URL(currentUrl);
   if (!isAllowedShopeeHost(parsed.hostname)) {
-    throw new Error("Chỉ hỗ trợ URL thuộc hệ thống Shopee (shopee.vn, shp.ee, s.shopee.vn).");
+    throw new Error("Chỉ hỗ trợ URL thuộc Shopee Việt Nam (shopee.vn, s.shopee.vn, shp.ee, vn.shp.ee).");
   }
 
-  // Kiểm tra trực tiếp trước nếu là link đầy đủ
+  const nestedOrigin = parsed.searchParams.get("origin_link");
+  if (nestedOrigin) {
+    const ids = extractShopAndItemId(decodeURIComponent(nestedOrigin));
+    if (ids) return { cleanUrl: `https://shopee.vn/product/${ids.shopId}/${ids.itemId}`, ...ids };
+  }
+
   const directIds = extractShopAndItemId(currentUrl);
   if (directIds) {
-    const cleanUrl = `https://shopee.vn/product/${directIds.shopId}/${directIds.itemId}`;
-    return { resolvedUrl: cleanUrl, ...directIds };
+    return { cleanUrl: `https://shopee.vn/product/${directIds.shopId}/${directIds.itemId}`, ...directIds };
   }
 
-  // Theo dõi redirect tối đa 6 bước (xử lý link rút gọn shp.ee / s.shopee.vn)
-  for (let hop = 0; hop < 6; hop++) {
-    const res = await fetch(currentUrl, {
-      method: "GET",
-      redirect: "manual",
+  const res = await fetch(currentUrl, {
+    method: "GET",
+    redirect: "follow",
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    },
+  });
+
+  if (res.url) {
+    const finalParsed = new URL(res.url);
+    if (!isAllowedShopeeHost(finalParsed.hostname)) {
+      throw new Error(`Redirect tới domain không hợp lệ: ${finalParsed.hostname}`);
+    }
+    const maybeRedir = finalParsed.searchParams.get("redir") ?? finalParsed.searchParams.get("origin_link");
+    if (maybeRedir) {
+      const ids = extractShopAndItemId(decodeURIComponent(maybeRedir));
+      if (ids) return { cleanUrl: `https://shopee.vn/product/${ids.shopId}/${ids.itemId}`, ...ids };
+    }
+    const ids = extractShopAndItemId(res.url);
+    if (ids) return { cleanUrl: `https://shopee.vn/product/${ids.shopId}/${ids.itemId}`, ...ids };
+  }
+
+  const html = await res.text();
+  const htmlIds = extractShopAndItemId(html);
+  if (htmlIds) {
+    return { cleanUrl: `https://shopee.vn/product/${htmlIds.shopId}/${htmlIds.itemId}`, ...htmlIds };
+  }
+
+  throw new Error("Không tách được shop_id và item_id từ link Shopee.");
+}
+
+async function tryFetchBasicMetadata(cleanUrl: string): Promise<{
+  title: string | null;
+  image_url: string | null;
+  price: number | null;
+}> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(cleanUrl, {
+      redirect: "follow",
+      signal: controller.signal,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "vi-VN,vi;q=0.9",
       },
     });
-
-    const location = res.headers.get("location");
-    if (location) {
-      const nextUrl = new URL(location, currentUrl).toString();
-      const nextHost = new URL(nextUrl).hostname;
-      if (!isAllowedShopeeHost(nextHost)) {
-        throw new Error(`Redirect tới domain không hợp lệ: ${nextHost}`);
-      }
-      currentUrl = nextUrl;
-
-      // Xử lý universal-link (?redir=...)
-      const maybeRedir = new URL(currentUrl).searchParams.get("redir");
-      if (maybeRedir) {
-        const decodedRedir = decodeURIComponent(maybeRedir);
-        const idsFromRedir = extractShopAndItemId(decodedRedir);
-        if (idsFromRedir) {
-          return {
-            resolvedUrl: `https://shopee.vn/product/${idsFromRedir.shopId}/${idsFromRedir.itemId}`,
-            ...idsFromRedir,
-          };
-        }
-      }
-
-      const ids = extractShopAndItemId(currentUrl);
-      if (ids) {
-        return {
-          resolvedUrl: `https://shopee.vn/product/${ids.shopId}/${ids.itemId}`,
-          ...ids,
-        };
-      }
-      continue;
-    }
-
-    // Nếu không có header Location, thử đọc link canonical/og:url trong HTML
-    if (res.ok) {
-      const html = await res.text();
-      const idsInHtml = extractShopAndItemId(html);
-      if (idsInHtml) {
-        return {
-          resolvedUrl: `https://shopee.vn/product/${idsInHtml.shopId}/${idsInHtml.itemId}`,
-          ...idsInHtml,
-        };
-      }
-    }
-    break;
+    if (!res.ok) return { title: null, image_url: null, price: null };
+    const html = await res.text();
+    const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ?? null;
+    const ogImage = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ?? null;
+    const ogPrice = html.match(/<meta[^>]+property=["']product:price:amount["'][^>]+content=["']([^"']+)["']/i)?.[1] ?? null;
+    const safeTitle = ogTitle && !/shopee việt nam|đăng nhập/i.test(ogTitle)
+      ? ogTitle.replace(/\s*\|\s*Shopee Việt Nam$/i, "").trim()
+      : null;
+    return {
+      title: safeTitle,
+      image_url: ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : null,
+      price: parseNumericPrice(ogPrice),
+    };
+  } catch {
+    return { title: null, image_url: null, price: null };
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const finalIds = extractShopAndItemId(currentUrl);
-  if (!finalIds) {
-    throw new Error(
-      "Không tách được shopId và itemId từ link Shopee. Hãy dán link sản phẩm dạng shopee.vn/...-i.SHOP_ID.ITEM_ID hoặc link s.shopee.vn hợp lệ.",
-    );
-  }
-
-  return {
-    resolvedUrl: `https://shopee.vn/product/${finalIds.shopId}/${finalIds.itemId}`,
-    ...finalIds,
-  };
-}
-
-async function sha256Hex(message: string): Promise<string> {
-  const encoded = new TextEncoder().encode(message);
-  const digest = await crypto.subtle.digest("SHA-256", encoded);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function callShopeeGraphQL<T = Record<string, unknown>>(
-  appId: string,
-  appSecret: string,
-  query: string,
-  variables: Record<string, unknown> = {},
-): Promise<T> {
-  const payloadStr = JSON.stringify({ query, variables });
-  const timestamp = Math.floor(Date.now() / 1000);
-  const factor = `${appId}${timestamp}${payloadStr}${appSecret}`;
-  const signature = await sha256Hex(factor);
-
-  const response = await fetch(SHOPEE_GRAPHQL_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `SHA256 Credential=${appId}, Timestamp=${timestamp}, Signature=${signature}`,
-    },
-    body: payloadStr,
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Shopee API HTTP ${response.status}: ${errText}`);
-  }
-
-  const json = await response.json();
-  if (json.errors?.length) {
-    const msg = json.errors.map((e: { message?: string }) => e.message ?? JSON.stringify(e)).join("; ");
-    throw new Error(`Shopee GraphQL Error: ${msg}`);
-  }
-  return json.data as T;
-}
-
-async function fetchProductOffer(
-  appId: string,
-  appSecret: string,
-  itemId: number,
-  shopId: number,
-): Promise<ShopeeProductOffer | null> {
-  const primaryQuery = `query GetOffer($itemId: Int64, $shopId: Int64) {
-    productOfferV2(itemId: $itemId, shopId: $shopId, page: 1, limit: 1) {
-      nodes {
-        itemId
-        shopId
-        productName
-        priceMin
-        priceMax
-        imageUrl
-        productLink
-        offerLink
-        commissionRate
-        shopName
-        ratingStar
-        sales
-      }
-    }
-  }`;
-
-  try {
-    const data = await callShopeeGraphQL<{ productOfferV2?: { nodes?: ShopeeProductOffer[] } }>(
-      appId,
-      appSecret,
-      primaryQuery,
-      { itemId, shopId },
-    );
-    if (data?.productOfferV2?.nodes?.length) {
-      return data.productOfferV2.nodes[0];
-    }
-  } catch (err) {
-    console.warn("Primary productOfferV2 query failed, trying fallback field set:", err);
-  }
-
-  // Fallback nếu schema vùng dùng `price` hoặc `soldCount`
-  const fallbackQuery = `query GetOfferFallback($itemId: Int64, $shopId: Int64) {
-    productOfferV2(itemId: $itemId, shopId: $shopId, page: 1, limit: 1) {
-      nodes {
-        itemId
-        shopId
-        productName
-        price
-        priceMin
-        priceMax
-        imageUrl
-        productLink
-        offerLink
-        commissionRate
-        shopName
-        ratingStar
-        soldCount
-      }
-    }
-  }`;
-
-  const fallbackData = await callShopeeGraphQL<{ productOfferV2?: { nodes?: ShopeeProductOffer[] } }>(
-    appId,
-    appSecret,
-    fallbackQuery,
-    { itemId, shopId },
-  );
-  return fallbackData?.productOfferV2?.nodes?.[0] ?? null;
-}
-
-async function generateAffiliateShortLink(
-  appId: string,
-  appSecret: string,
-  originUrl: string,
-  subId?: string,
-): Promise<string> {
-  const subIds = subId && subId.trim() ? [subId.trim()] : ["web_tracker"];
-  const mutation = `mutation GenShortLink($input: ShortLinkInput!) {
-    generateShortLink(input: $input) {
-      shortLink
-    }
-  }`;
-
-  const data = await callShopeeGraphQL<{ generateShortLink?: { shortLink?: string } }>(
-    appId,
-    appSecret,
-    mutation,
-    {
-      input: {
-        originUrl,
-        subIds,
-      },
-    },
-  );
-
-  const shortLink = data?.generateShortLink?.shortLink;
-  if (!shortLink) {
-    throw new Error("Không nhận được shortLink từ Shopee generateShortLink.");
-  }
-  return shortLink;
 }
 
 Deno.serve(async (req: Request) => {
@@ -345,15 +203,11 @@ Deno.serve(async (req: Request) => {
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    const shopeeAppId = Deno.env.get("SHOPEE_APP_ID") ?? "";
-    const shopeeAppSecret = Deno.env.get("SHOPEE_APP_SECRET") ?? "";
 
-    if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceKey) {
+    if (!supabaseUrl || !supabaseAnonKey) {
       return jsonResponse({ error: "Thiếu biến môi trường Supabase trong Edge Function." }, 500);
     }
 
-    // 1. Xác thực Admin JWT
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
       return jsonResponse({ error: "Thiếu Authorization header." }, 401);
@@ -368,99 +222,51 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "Phiên đăng nhập không hợp lệ hoặc đã hết hạn." }, 401);
     }
 
-    // Kiểm tra quyền Admin bằng chính userClient (RLS cho phép user tự đọc dòng của mình trong admin_users)
-    const { data: adminRow, error: adminCheckErr } = await userClient
+    const { data: adminRow } = await userClient
       .from("admin_users")
       .select("user_id")
       .eq("user_id", userData.user.id)
       .maybeSingle();
 
-    if (adminCheckErr) {
-      console.error("admin_users lookup error:", adminCheckErr);
+    if (!adminRow && userData.user.app_metadata?.role !== "admin") {
+      return jsonResponse({ error: "Tài khoản không có quyền Admin." }, 403);
     }
 
-    const isAppMetaAdmin = userData.user.app_metadata?.role === "admin";
-    if (!adminRow && !isAppMetaAdmin) {
-      return jsonResponse({ error: "Tài khoản không có quyền Admin (chưa nằm trong public.admin_users)." }, 403);
-    }
-
-    // Dùng userClient (đã pass private.is_admin() trong RLS) để ghi products & price_history
-    const dbClient = userClient;
-
-    // 2. Parse payload
     const body = (await req.json()) as AddProductRequest;
     if (!body?.url || typeof body.url !== "string") {
       return jsonResponse({ error: "Vui lòng cung cấp URL sản phẩm Shopee." }, 400);
     }
 
-    // 3. Giải mã URL Shopee -> shopId & itemId
-    const { resolvedUrl, shopId, itemId } = await resolveShopeeUrl(body.url);
+    const { cleanUrl, shopId, itemId } = await resolveShopeeUrl(body.url);
 
-    // 4. Gọi Shopee Affiliate Open API (nếu đã cấu hình keys)
-    let offer: ShopeeProductOffer | null = null;
-    let affiliateUrl = resolvedUrl;
+    // Đọc shopee_affiliate_id từ app_settings
+    const { data: settingRow } = await userClient
+      .from("app_settings")
+      .select("value")
+      .eq("key", "shopee_affiliate_id")
+      .maybeSingle();
 
-    if (shopeeAppId && shopeeAppSecret) {
-      offer = await fetchProductOffer(shopeeAppId, shopeeAppSecret, itemId, shopId);
-      if (offer?.offerLink) {
-        affiliateUrl = offer.offerLink;
-      }
-      try {
-        affiliateUrl = await generateAffiliateShortLink(
-          shopeeAppId,
-          shopeeAppSecret,
-          resolvedUrl,
-          body.sub_id,
-        );
-      } catch (linkErr) {
-        console.warn("generateShortLink fallback to offerLink/resolvedUrl:", linkErr);
-      }
-    } else if (!body.manual_title || body.manual_price === undefined) {
-      return jsonResponse(
-        {
-          error:
-            "Chưa cấu hình SHOPEE_APP_ID / SHOPEE_APP_SECRET trong Supabase Secrets. Hãy thêm Secrets hoặc nhập thông tin thủ công.",
-        },
-        400,
-      );
-    }
+    const affiliateId = (settingRow?.value ?? "").trim();
+    const subId = sanitizeSubId(body.sub_id, "admin");
+    const affiliateUrl = buildAnRedirUrl(cleanUrl, affiliateId, subId);
 
-    const title = (body.manual_title?.trim() || offer?.productName?.trim() || "").trim();
+    const needsScrape = !body.manual_title || body.manual_price === undefined;
+    const scraped = needsScrape ? await tryFetchBasicMetadata(cleanUrl) : { title: null, image_url: null, price: null };
+
+    const title = (body.manual_title?.trim() || scraped.title || `Sản phẩm Shopee #${itemId}`).trim();
     const currentPrice =
       body.manual_price !== undefined
-        ? parseNumericPrice(body.manual_price)
-        : parseNumericPrice(offer?.priceMin ?? offer?.price);
-    const maxPriceFromApi = parseNumericPrice(offer?.priceMax);
+        ? (parseNumericPrice(body.manual_price) ?? 0)
+        : (scraped.price ?? 0);
     const originalPrice =
-      body.manual_original_price !== undefined
-        ? parseNumericPrice(body.manual_original_price)
-        : maxPriceFromApi && currentPrice && maxPriceFromApi > currentPrice
-          ? maxPriceFromApi
-          : null;
-
-    if (!title || currentPrice === null) {
-      return jsonResponse(
-        {
-          error:
-            "Sản phẩm không có trong danh mục Shopee Affiliate Open API hoặc thiếu tên/giá. Hãy thử nhập thông tin thủ công bổ sung.",
-          shop_id: shopId,
-          item_id: itemId,
-        },
-        422,
-      );
-    }
-
+      body.manual_original_price !== undefined ? parseNumericPrice(body.manual_original_price) : null;
     const category = body.category?.trim() || "Tổng hợp";
-    const imageUrl = body.manual_image_url?.trim() || offer?.imageUrl || null;
-    const shopName = body.manual_shop_name?.trim() || offer?.shopName || null;
-    const commissionRate = Number(offer?.commissionRate ?? 0) || 0;
-    const ratingStar = Number(offer?.ratingStar ?? 0) || 0;
-    const soldCount = parseNumericPrice(offer?.sales ?? offer?.soldCount) ?? 0;
+    const imageUrl = body.manual_image_url?.trim() || scraped.image_url || null;
+    const shopName = body.manual_shop_name?.trim() || null;
 
-    // 5. Upsert sản phẩm vào bảng products
-    const { data: existingProduct } = await dbClient
+    const { data: existingProduct } = await userClient
       .from("products")
-      .select("id, min_price, max_price, avg_price")
+      .select("id")
       .eq("shop_id", shopId)
       .eq("item_id", itemId)
       .maybeSingle();
@@ -468,7 +274,7 @@ Deno.serve(async (req: Request) => {
     let productId = existingProduct?.id as string | undefined;
 
     if (!productId) {
-      const { data: inserted, error: insertError } = await dbClient
+      const { data: inserted, error: insertError } = await userClient
         .from("products")
         .insert({
           shop_id: shopId,
@@ -478,18 +284,16 @@ Deno.serve(async (req: Request) => {
           category,
           shop_name: shopName,
           image_url: imageUrl,
-          original_url: resolvedUrl,
+          original_url: cleanUrl,
           affiliate_url: affiliateUrl,
-          sub_id: body.sub_id?.trim() || null,
+          sub_id: subId,
           current_price: currentPrice,
           original_price: originalPrice,
           min_price: currentPrice,
           max_price: currentPrice,
           avg_price: currentPrice,
-          commission_rate: commissionRate,
-          rating_star: ratingStar,
-          sold_count: soldCount,
           source: "admin",
+          view_count: 1,
           is_featured: Boolean(body.is_featured),
           is_active: true,
         })
@@ -499,7 +303,7 @@ Deno.serve(async (req: Request) => {
       if (insertError) throw insertError;
       productId = inserted.id;
     } else {
-      const { error: updateError } = await dbClient
+      const { error: updateError } = await userClient
         .from("products")
         .update({
           title,
@@ -507,12 +311,9 @@ Deno.serve(async (req: Request) => {
           category,
           shop_name: shopName,
           image_url: imageUrl,
-          original_url: resolvedUrl,
+          original_url: cleanUrl,
           affiliate_url: affiliateUrl,
-          sub_id: body.sub_id?.trim() || null,
-          commission_rate: commissionRate,
-          rating_star: ratingStar,
-          sold_count: soldCount,
+          sub_id: subId,
           source: "admin",
           is_featured: Boolean(body.is_featured),
           is_active: true,
@@ -522,16 +323,16 @@ Deno.serve(async (req: Request) => {
       if (updateError) throw updateError;
     }
 
-    // 6. Ghi điểm giá vào price_history (trigger SQL sẽ tự cập nhật min/max/avg/discount/trend)
-    const { error: historyError } = await dbClient.from("price_history").insert({
-      product_id: productId,
-      price: currentPrice,
-      original_price: originalPrice,
-    });
+    if (currentPrice > 0) {
+      const { error: historyError } = await userClient.from("price_history").insert({
+        product_id: productId,
+        price: currentPrice,
+        original_price: originalPrice,
+      });
+      if (historyError) throw historyError;
+    }
 
-    if (historyError) throw historyError;
-
-    const { data: finalProduct, error: fetchError } = await dbClient
+    const { data: finalProduct, error: fetchError } = await userClient
       .from("products")
       .select("*")
       .eq("id", productId)
