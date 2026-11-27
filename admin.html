@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Quản trị — ShopeeTrack</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="./assets/css/style.css" />
+  </head>
+  <body class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <a href="./index.html" class="flex items-center gap-2.5">
+          <span
+            class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#ee4d2d] to-orange-500 text-white font-extrabold flex items-center justify-center"
+          >
+            S
+          </span>
+          <div>
+            <span class="font-extrabold text-lg text-slate-900">ShopeeTrack Admin</span>
+          </div>
+        </a>
+        <div class="flex items-center gap-2.5">
+          <a
+            href="./index.html"
+            class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition"
+          >
+            ← Xem trang chủ
+          </a>
+          <button
+            id="logout-btn"
+            type="button"
+            class="hidden px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 transition"
+          >
+            Đăng xuất
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div
+        id="config-warning"
+        class="hidden rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-900 text-sm"
+      >
+        Chưa cấu hình <code class="font-mono">SUPABASE_URL</code> và
+        <code class="font-mono">SUPABASE_ANON_KEY</code> trong <code class="font-mono">assets/js/config.js</code>.
+      </div>
+
+      <!-- Auth Gate -->
+      <section id="auth-section" class="max-w-md mx-auto bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs">
+        <div class="space-y-1.5 mb-6">
+          <h1 class="text-xl font-extrabold text-slate-900">Đăng nhập Quản trị viên</h1>
+          <p class="text-xs text-slate-500">Sử dụng tài khoản Supabase Auth đã được cấp quyền Admin.</p>
+        </div>
+
+        <form id="login-form" class="space-y-4">
+          <div>
+            <label for="login-email" class="block text-xs font-semibold text-slate-700 mb-1">Email</label>
+            <input
+              id="login-email"
+              type="email"
+              required
+              placeholder="admin@example.com"
+              class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-orange-400 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label for="login-password" class="block text-xs font-semibold text-slate-700 mb-1">Mật khẩu</label>
+            <input
+              id="login-password"
+              type="password"
+              required
+              placeholder="••••••••"
+              class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-orange-400 focus:outline-none"
+            />
+          </div>
+
+          <p id="auth-error" class="hidden text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-xl p-3"></p>
+
+          <button
+            id="login-submit-btn"
+            type="submit"
+            class="w-full py-2.5 rounded-xl bg-[#ee4d2d] hover:bg-[#d73211] text-white font-bold text-sm transition"
+          >
+            Đăng nhập
+          </button>
+        </form>
+      </section>
+
+      <!-- Admin Dashboard -->
+      <div id="admin-dashboard" class="hidden space-y-6">
+        <!-- Admin Status Bar -->
+        <section class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div class="text-sm">
+            Đang đăng nhập: <strong id="admin-user-email" class="text-slate-900"></strong>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <button
+              id="sync-all-btn"
+              type="button"
+              class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-900 text-white hover:bg-slate-800 transition"
+            >
+              ↻ Đồng bộ giá toàn bộ ngay
+            </button>
+            <button
+              id="refresh-list-btn"
+              type="button"
+              class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition"
+            >
+              Làm mới danh sách
+            </button>
+          </div>
+        </section>
+
+        <!-- Not Admin Warning -->
+        <div
+          id="not-admin-warning"
+          class="hidden rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 space-y-2"
+        >
+          <p class="font-bold">Tài khoản chưa được cấp quyền Admin trong bảng public.admin_users</p>
+          <p>Hãy chạy câu lệnh SQL sau trong Supabase SQL Editor để cấp quyền cho tài khoản này:</p>
+          <pre id="not-admin-uid" class="bg-rose-100/80 p-3 rounded-xl text-xs font-mono overflow-x-auto"></pre>
+        </div>
+
+        <!-- Add Product Form -->
+        <section class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 class="text-lg font-extrabold text-slate-900">Thêm sản phẩm Shopee mới</h2>
+            <p class="text-xs text-slate-500">
+              Dán link rút gọn (<code class="font-mono">s.shopee.vn</code>, <code class="font-mono">shp.ee</code>) hoặc link sản phẩm đầy đủ. Hệ thống sẽ tự giải mã, gọi Shopee Affiliate API lấy thông tin và tạo link Affiliate.
+            </p>
+          </div>
+
+          <form id="add-product-form" class="space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div class="md:col-span-6">
+                <label for="shopee-url-input" class="block text-xs font-semibold text-slate-700 mb-1">
+                  Link sản phẩm Shopee *
+                </label>
+                <input
+                  id="shopee-url-input"
+                  type="url"
+                  required
+                  placeholder="https://shopee.vn/...-i.123456.789012 hoặc https://s.shopee.vn/..."
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-orange-400 focus:outline-none"
+                />
+              </div>
+
+              <div class="md:col-span-3">
+                <label for="product-category-input" class="block text-xs font-semibold text-slate-700 mb-1">
+                  Danh mục
+                </label>
+                <select
+                  id="product-category-input"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-orange-400 focus:outline-none"
+                ></select>
+              </div>
+
+              <div class="md:col-span-3">
+                <label for="product-subid-input" class="block text-xs font-semibold text-slate-700 mb-1">
+                  Sub ID (tuỳ chọn)
+                </label>
+                <input
+                  id="product-subid-input"
+                  type="text"
+                  placeholder="vd: trangchu_hot"
+                  class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-orange-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-4">
+                <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input id="product-featured-input" type="checkbox" class="rounded border-slate-300 text-orange-600" />
+                  <span>Ghim vào Deal nổi bật</span>
+                </label>
+
+                <button
+                  id="manual-fallback-toggle"
+                  type="button"
+                  class="text-xs font-semibold text-slate-500 hover:text-slate-800 underline"
+                >
+                  + Nhập thông tin thủ công (tuỳ chọn fallback)
+                </button>
+              </div>
+
+              <button
+                id="add-product-btn"
+                type="submit"
+                class="px-5 py-2.5 rounded-xl bg-[#ee4d2d] hover:bg-[#d73211] text-white text-sm font-bold transition"
+              >
+                + Giải mã &amp; Lưu sản phẩm
+              </button>
+            </div>
+
+            <!-- Optional manual override fields -->
+            <div id="manual-fallback-fields" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-3 border-t border-slate-100">
+              <input
+                id="manual-title-input"
+                type="text"
+                placeholder="Tên SP (nếu ghi đè)"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+              <input
+                id="manual-price-input"
+                type="number"
+                min="0"
+                placeholder="Giá bán VND"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+              <input
+                id="manual-original-price-input"
+                type="number"
+                min="0"
+                placeholder="Giá gốc VND"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+              <input
+                id="manual-image-input"
+                type="url"
+                placeholder="URL ảnh (https://...)"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+              <input
+                id="manual-shop-input"
+                type="text"
+                placeholder="Tên shop"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200"
+              />
+            </div>
+
+            <div id="add-product-result" class="hidden rounded-xl p-3 text-xs"></div>
+          </form>
+        </section>
+
+        <!-- Product Management Table -->
+        <section class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-extrabold text-slate-900">Danh sách sản phẩm đang quản lý</h2>
+              <p id="admin-table-summary" class="text-xs text-slate-500 mt-0.5"></p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                id="admin-search-input"
+                type="search"
+                placeholder="Lọc theo tên sản phẩm..."
+                class="w-full sm:w-52 px-3 py-2 text-xs rounded-xl border border-slate-200 focus:border-orange-400 focus:outline-none"
+              />
+              <select
+                id="admin-source-filter"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:border-orange-400 focus:outline-none"
+              >
+                <option value="all">Nguồn: Tất cả</option>
+                <option value="admin">Admin đăng (admin)</option>
+                <option value="user_lookup">Khách tra cứu (user_lookup)</option>
+              </select>
+              <select
+                id="admin-active-filter"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:border-orange-400 focus:outline-none"
+              >
+                <option value="all">Theo dõi: Tất cả</option>
+                <option value="active">Đang theo dõi (is_active = true)</option>
+                <option value="inactive">Chưa theo dõi (is_active = false)</option>
+              </select>
+              <select
+                id="admin-sort-select"
+                class="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:border-orange-400 focus:outline-none"
+              >
+                <option value="views_desc">Lượt xem cao nhất</option>
+                <option value="updated_desc">Mới cập nhật</option>
+                <option value="discount_desc">Giá giảm sâu</option>
+              </select>
+              <button
+                id="cleanup-spam-btn"
+                type="button"
+                class="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition"
+                title="Xóa sản phẩm user_lookup chưa theo dõi, tạo quá 14 ngày không phát sinh lượt xem"
+              >
+                🧹 Dọn dẹp link rác
+              </button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs sm:text-sm">
+              <thead class="text-xs uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                <tr>
+                  <th class="py-3 px-3">Sản phẩm</th>
+                  <th class="py-3 px-3">Giá hiện tại / Đáy</th>
+                  <th class="py-3 px-3">Nhãn giá</th>
+                  <th class="py-3 px-3">Nguồn</th>
+                  <th class="py-3 px-3">Lượt xem</th>
+                  <th class="py-3 px-3">Theo dõi (Cron)</th>
+                  <th class="py-3 px-3">Lần sync cuối</th>
+                  <th class="py-3 px-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="admin-products-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+
+          <p id="admin-empty-state" class="hidden text-center text-sm text-slate-500 py-6">
+            Chưa có sản phẩm nào trong hệ thống.
+          </p>
+        </section>
+
+        <!-- Sync Logs -->
+        <section class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-3">
+          <h2 class="text-base font-extrabold text-slate-900">Lịch sử chạy đồng bộ giá (sync_logs)</h2>
+          <div id="sync-logs-list" class="space-y-2 text-xs text-slate-600"></div>
+        </section>
+      </div>
+    </main>
+
+    <script type="module" src="./assets/js/admin.js"></script>
+  </body>
+</html>

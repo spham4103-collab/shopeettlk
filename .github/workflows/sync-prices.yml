@@ -1,0 +1,34 @@
+name: Sync Shopee Product Prices
+
+on:
+  schedule:
+    # 00:05 giờ VN (UTC+7) = 17:05 UTC
+    # 12:05 giờ VN (UTC+7) = 05:05 UTC
+    - cron: '5 5,17 * * *'
+  workflow_dispatch:
+
+jobs:
+  sync-prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger Supabase sync-prices Edge Function
+        run: |
+          set -euo pipefail
+          RESPONSE_FILE=$(mktemp)
+          HTTP_CODE=$(curl -sS -o "$RESPONSE_FILE" -w "%{http_code}" \
+            -X POST "${{ secrets.SUPABASE_URL }}/functions/v1/sync-prices" \
+            -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
+            -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}" \
+            -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json" \
+            -d '{"triggered_by":"cron"}')
+
+          echo "HTTP Status: $HTTP_CODE"
+          cat "$RESPONSE_FILE"
+          echo ""
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Sync failed with HTTP $HTTP_CODE"
+            exit 1
+          fi
