@@ -29,6 +29,8 @@ interface ScrapedMetadata {
   image_url: string | null;
   price: number | null;
   shop_name: string | null;
+  sold_count?: number | null;
+  rating_star?: number | null;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -97,11 +99,29 @@ function slugify(text: string): string {
     .slice(0, 120) || "san-pham-shopee";
 }
 
+function extractTitleFromSlug(rawUrl: string): string | null {
+  const match = rawUrl.match(/shopee\.vn\/([^/?#]+)-i\.\d+\.\d+/i);
+  if (!match || !match[1]) return null;
+  let slug = match[1];
+  try {
+    slug = decodeURIComponent(slug);
+  } catch {
+    // ignore malformed percent encoding
+  }
+  const words = slug
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!words || /^product$/i.test(words)) return null;
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function parseNumericPrice(val: unknown): number | null {
   if (val === null || val === undefined || val === "") return null;
   const num = Number(String(val).replace(/[^\d.-]/g, ""));
   if (!Number.isFinite(num) || num <= 0) return null;
-  return Math.round(num);
+  const normalized = num >= 100_000_000 ? num / 100_000 : num;
+  return Math.round(normalized);
 }
 
 function extractShopAndItemId(rawUrl: string): { shopId: number; itemId: number } | null {
@@ -126,7 +146,9 @@ function extractShopAndItemId(rawUrl: string): { shopId: number; itemId: number 
   return null;
 }
 
-async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; shopId: number; itemId: number }> {
+async function resolveShopeeUrl(
+  inputUrl: string,
+): Promise<{ cleanUrl: string; shopId: number; itemId: number; slugTitle: string | null }> {
   let currentUrl = inputUrl.trim();
   if (!/^https?:\/\//i.test(currentUrl)) {
     currentUrl = `https://${currentUrl}`;
@@ -143,13 +165,14 @@ async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; s
     throw new Error("Chỉ hỗ trợ link thuộc Shopee Việt Nam (shopee.vn, s.shopee.vn, shp.ee, vn.shp.ee).");
   }
 
-  // Kiểm tra origin_link nếu người dùng dán sẵn link an_redir
   const nestedOrigin = parsed.searchParams.get("origin_link");
   if (nestedOrigin) {
-    const nestedIds = extractShopAndItemId(decodeURIComponent(nestedOrigin));
+    const decodedOrigin = decodeURIComponent(nestedOrigin);
+    const nestedIds = extractShopAndItemId(decodedOrigin);
     if (nestedIds) {
       return {
         cleanUrl: `https://shopee.vn/product/${nestedIds.shopId}/${nestedIds.itemId}`,
+        slugTitle: extractTitleFromSlug(decodedOrigin),
         ...nestedIds,
       };
     }
@@ -159,6 +182,7 @@ async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; s
   if (directIds) {
     return {
       cleanUrl: `https://shopee.vn/product/${directIds.shopId}/${directIds.itemId}`,
+      slugTitle: extractTitleFromSlug(currentUrl),
       ...directIds,
     };
   }
@@ -185,10 +209,12 @@ async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; s
       }
       const maybeRedir = finalParsed.searchParams.get("redir") ?? finalParsed.searchParams.get("origin_link");
       if (maybeRedir) {
-        const idsFromRedir = extractShopAndItemId(decodeURIComponent(maybeRedir));
+        const decodedRedir = decodeURIComponent(maybeRedir);
+        const idsFromRedir = extractShopAndItemId(decodedRedir);
         if (idsFromRedir) {
           return {
             cleanUrl: `https://shopee.vn/product/${idsFromRedir.shopId}/${idsFromRedir.itemId}`,
+            slugTitle: extractTitleFromSlug(decodedRedir),
             ...idsFromRedir,
           };
         }
@@ -197,6 +223,7 @@ async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; s
       if (idsFromUrl) {
         return {
           cleanUrl: `https://shopee.vn/product/${idsFromUrl.shopId}/${idsFromUrl.itemId}`,
+          slugTitle: extractTitleFromSlug(res.url),
           ...idsFromUrl,
         };
       }
@@ -207,6 +234,7 @@ async function resolveShopeeUrl(inputUrl: string): Promise<{ cleanUrl: string; s
     if (idsFromHtml) {
       return {
         cleanUrl: `https://shopee.vn/product/${idsFromHtml.shopId}/${idsFromHtml.itemId}`,
+        slugTitle: extractTitleFromSlug(html),
         ...idsFromHtml,
       };
     }
@@ -235,7 +263,6 @@ function extractMetadataFromHtml(html: string): ScrapedMetadata {
   let price: number | null = null;
   let shopName: string | null = null;
 
-  // 1. Thử parse JSON-LD schema Product
   const ldMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
   for (const match of ldMatches) {
     try {
@@ -255,11 +282,10 @@ function extractMetadataFromHtml(html: string): ScrapedMetadata {
         }
       }
     } catch {
-      // ignore invalid JSON-LD
+      // ignore
     }
   }
 
-  // 2. Fallback OpenGraph meta tags
   const getMeta = (prop: string): string | null => {
     const regex1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i");
     const regex2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i");
@@ -284,18 +310,37 @@ function extractMetadataFromHtml(html: string): ScrapedMetadata {
   return { title, image_url: imageUrl, price, shop_name: shopName };
 }
 
-async function tryFetchBasicMetadata(cleanUrl: string): Promise<ScrapedMetadata> {
+async function tryFetchBasicMetadata(
+  cleanUrl: string,
+  shopId: number,
+  itemId: number,
+): Promise<ScrapedMetadata> {
   const empty: ScrapedMetadata = { title: null, image_url: null, price: null, shop_name: null };
-  const scraperApiTemplate = (Deno.env.get("SCRAPER_API_URL") ?? "").trim();
+  const thirdPartyTemplate = (
+    Deno.env.get("THIRD_PARTY_SCRAPER_URL") ??
+    Deno.env.get("SCRAPER_API_URL") ??
+    ""
+  ).trim();
 
-  const targetUrl = scraperApiTemplate
-    ? scraperApiTemplate.includes("{url}")
-      ? scraperApiTemplate.replace("{url}", encodeURIComponent(cleanUrl))
-      : `${scraperApiTemplate}${scraperApiTemplate.includes("?") ? "&" : "?"}url=${encodeURIComponent(cleanUrl)}`
-    : cleanUrl;
+  let targetUrl = cleanUrl;
+  if (thirdPartyTemplate) {
+    if (
+      thirdPartyTemplate.includes("{shop_id}") ||
+      thirdPartyTemplate.includes("{item_id}") ||
+      thirdPartyTemplate.includes("{url}")
+    ) {
+      targetUrl = thirdPartyTemplate
+        .replace(/\{shop_id\}/g, String(shopId))
+        .replace(/\{item_id\}/g, String(itemId))
+        .replace(/\{url\}/g, encodeURIComponent(cleanUrl));
+    } else {
+      const sep = thirdPartyTemplate.includes("?") ? "&" : "?";
+      targetUrl = `${thirdPartyTemplate}${sep}shop_id=${shopId}&item_id=${itemId}&url=${encodeURIComponent(cleanUrl)}`;
+    }
+  }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), 7000);
 
   try {
     const res = await fetch(targetUrl, {
@@ -313,14 +358,24 @@ async function tryFetchBasicMetadata(cleanUrl: string): Promise<ScrapedMetadata>
     if (!res.ok) return empty;
     const contentType = res.headers.get("content-type") ?? "";
 
-    // Hỗ trợ scraper trả JSON trực tiếp
     if (contentType.includes("application/json")) {
       const json = await res.json();
+      const item = json?.data?.item ?? json?.item ?? json?.data ?? json;
+      const imageHash = item?.image;
+      const resolvedImage =
+        item?.image_url ||
+        (typeof imageHash === "string" && !imageHash.startsWith("http")
+          ? `https://down-vn.img.susercontent.com/file/${imageHash}`
+          : imageHash) ||
+        null;
+
       return {
-        title: json?.title || json?.name || null,
-        image_url: json?.image_url || json?.image || null,
-        price: parseNumericPrice(json?.price ?? json?.current_price),
-        shop_name: json?.shop_name || null,
+        title: item?.title || item?.name || json?.title || null,
+        image_url: resolvedImage,
+        price: parseNumericPrice(item?.current_price ?? item?.price_min ?? item?.price ?? json?.price),
+        shop_name: item?.shop_name || json?.shop_name || null,
+        sold_count: Number(item?.historical_sold ?? item?.sold ?? item?.sold_count ?? 0) || null,
+        rating_star: Number(item?.item_rating?.rating_star ?? item?.rating_star ?? item?.rating ?? 0) || null,
       };
     }
 
@@ -367,12 +422,11 @@ Deno.serve(async (req: Request) => {
     const body = (await req.json()) as CheckProductLinkRequest;
     const action = body?.action === "refresh" ? "refresh" : body?.action === "resolve" ? "resolve" : "lookup";
 
-    // Mode 0: Chỉ giải mã link & trả về cleanUrl + an_redir (hỗ trợ công cụ tạo link nhanh trên Admin)
     if (action === "resolve") {
       if (!body?.url || typeof body.url !== "string") {
         return jsonResponse({ error: "Vui lòng nhập URL Shopee hợp lệ." }, 400);
       }
-      const { cleanUrl, shopId, itemId } = await resolveShopeeUrl(body.url);
+      const { cleanUrl, shopId, itemId, slugTitle } = await resolveShopeeUrl(body.url);
       const affiliateId = await getShopeeAffiliateId(adminClient);
       const subId = sanitizeSubId(body.sub_id, "admin");
       const affiliateUrl = buildAnRedirUrl(cleanUrl, affiliateId, subId);
@@ -381,6 +435,7 @@ Deno.serve(async (req: Request) => {
         success: true,
         shop_id: shopId,
         item_id: itemId,
+        slug_title: slugTitle,
         clean_url: cleanUrl,
         affiliate_id: affiliateId,
         sub_id: subId,
@@ -388,7 +443,6 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Mode 1: Làm mới giá trực tiếp theo item_id từ trang chi tiết (giới hạn 1 lần/giờ)
     if (action === "refresh") {
       const targetItemId = Number(body?.item_id);
       if (!Number.isFinite(targetItemId) || targetItemId <= 0) {
@@ -426,7 +480,7 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const meta = await tryFetchBasicMetadata(existing.original_url);
+      const meta = await tryFetchBasicMetadata(existing.original_url, existing.shop_id, existing.item_id);
       if (!meta.price) {
         const { data: history } = await adminClient
           .from("price_history")
@@ -450,6 +504,8 @@ Deno.serve(async (req: Request) => {
           title: meta.title || existing.title,
           image_url: meta.image_url || existing.image_url,
           shop_name: meta.shop_name || existing.shop_name,
+          sold_count: meta.sold_count ?? existing.sold_count,
+          rating_star: meta.rating_star ?? existing.rating_star,
           last_synced_at: new Date().toISOString(),
         })
         .eq("id", existing.id);
@@ -477,15 +533,13 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Mode 2: Khách dán link Shopee tra cứu trên trang chủ
     if (!body?.url || typeof body.url !== "string") {
       return jsonResponse({ error: "Vui lòng dán link sản phẩm Shopee hợp lệ." }, 400);
     }
 
-    const { cleanUrl, shopId, itemId } = await resolveShopeeUrl(body.url);
+    const { cleanUrl, shopId, itemId, slugTitle } = await resolveShopeeUrl(body.url);
     const affiliateId = await getShopeeAffiliateId(adminClient);
 
-    // Kiểm tra Cache-first theo item_id
     const { data: existing, error: lookupErr } = await adminClient
       .from("products")
       .select("*")
@@ -494,7 +548,6 @@ Deno.serve(async (req: Request) => {
 
     if (lookupErr) throw lookupErr;
 
-    // Trường hợp A: Đã tồn tại trong DB
     if (existing) {
       const { error: rpcErr } = await adminClient.rpc("increment_product_view", {
         p_item_id: itemId,
@@ -534,11 +587,10 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Trường hợp B: Sản phẩm mới chưa có trong DB -> tạo an_redir ngay + thử lấy metadata cơ bản
     const affiliateUrl = buildAnRedirUrl(cleanUrl, affiliateId, "user_lookup");
-    const meta = await tryFetchBasicMetadata(cleanUrl);
+    const meta = await tryFetchBasicMetadata(cleanUrl, shopId, itemId);
 
-    const title = meta.title || `Sản phẩm Shopee #${itemId}`;
+    const title = meta.title || slugTitle || `Sản phẩm Shopee #${itemId}`;
     const currentPrice = meta.price ?? 0;
 
     const { data: inserted, error: insertErr } = await adminClient
@@ -559,6 +611,8 @@ Deno.serve(async (req: Request) => {
         min_price: currentPrice,
         max_price: currentPrice,
         avg_price: currentPrice,
+        sold_count: meta.sold_count ?? 0,
+        rating_star: meta.rating_star ?? 0,
         source: "user_lookup",
         view_count: 1,
         is_active: false,

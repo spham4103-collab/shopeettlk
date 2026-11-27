@@ -69,18 +69,26 @@ supabase functions deploy check-product-link --no-verify-jwt
 supabase functions deploy sync-prices --no-verify-jwt
 ```
 
-### Bước 5: Đồng bộ giá tự động bằng Python (`scripts/sync_prices.py`)
-Chạy trực tiếp trên máy cá nhân (tận dụng IP mạng Việt Nam để hạn chế bị Shopee chặn):
+### Bước 5: Đồng bộ giá tự động bằng Playwright (`scripts/sync_prices.py`)
+Sử dụng Playwright + Network Interception (`page.on("response")`) bắt JSON từ `/api/v4/pdp/get_pc` hoặc `/api/v4/item/get` và lưu session đăng nhập vào `./shopee_browser_profile`:
+
 ```bash
 cd d:\MCP_Servers\shopee-price-tracker
 pip install -r scripts/requirements.txt
-cp scripts/.env.example scripts/.env
+playwright install chromium
+copy scripts\.env.example scripts\.env
 # Điền SUPABASE_URL và SUPABASE_SERVICE_ROLE_KEY vào scripts/.env
+
+# Đăng nhập Shopee 1 lần duy nhất để lưu cookie:
+python scripts/sync_prices.py --login
+
+# Chạy đồng bộ giá (nghỉ 4-8s giữa mỗi sản phẩm):
 python scripts/sync_prices.py
 ```
 Tùy chọn:
 - `python scripts/sync_prices.py --dry-run --limit 5` (chạy thử không ghi DB)
-- Cài đặt Windows Task Scheduler hoặc cron Linux chạy mỗi ngày 1–2 lần.
+- `python scripts/sync_prices.py --headless` (chạy ẩn trình duyệt)
+- **1-Click Chrome Bookmarklet:** Mở `admin.html`, kéo nút **Lấy Deal Shopee** lên thanh Bookmark. Khi đang xem sản phẩm trên `shopee.vn`, bấm vào Bookmark đó để tự lấy tên, ảnh, giá và mở sẵn form thêm deal + link `an_redir`.
 
 ### Bước 5: Cấu hình GitHub Actions tự động đồng bộ giá
 1. Đẩy source code lên GitHub repository của bạn.

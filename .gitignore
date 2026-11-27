@@ -3,5 +3,9 @@
 .DS_Store
 Thumbs.db
 node_modules/
+__pycache__/
+*.pyc
+shopee_browser_profile/
+scripts/shopee_browser_profile/
 supabase/.temp/
 supabase/.branches/

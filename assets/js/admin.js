@@ -39,6 +39,8 @@ const els = {
   quickAffiliateOutput: document.getElementById("quick-affiliate-output"),
   quickCopyBtn: document.getElementById("quick-copy-btn"),
   quickSaveBtn: document.getElementById("quick-save-btn"),
+  bookmarkletLink: document.getElementById("shopee-bookmarklet-link"),
+  copyBookmarkletBtn: document.getElementById("copy-bookmarklet-btn"),
   addProductForm: document.getElementById("add-product-form"),
   shopeeUrlInput: document.getElementById("shopee-url-input"),
   categoryInput: document.getElementById("product-category-input"),
@@ -69,6 +71,82 @@ const els = {
 let cachedProducts = [];
 let currentAffiliateId = "";
 let quickResolvedState = { cleanUrl: "", subId: "admin" };
+let bookmarkletHandled = false;
+
+function buildBookmarkletCode() {
+  const adminPageUrl = `${window.location.origin}${window.location.pathname}`;
+  const fnBody = `(function(){
+    var href=location.href;
+    var m=href.match(/-i\\.(\\d+)\\.(\\d+)/i)||href.match(/\\/product\\/(\\d+)\\/(\\d+)/i);
+    if(!m){alert('Không tìm thấy shop_id và item_id Shopee trên trang này!');return;}
+    var cleanUrl='https://shopee.vn/product/'+m[1]+'/'+m[2];
+    var ogTitle=(document.querySelector('meta[property="og:title"]')||{}).content||'';
+    var h1=(document.querySelector('h1')||{}).innerText||'';
+    var title=(ogTitle||h1||'').replace(/\\s*\\|\\s*Shopee Việt Nam$/i,'').trim();
+    var image=(document.querySelector('meta[property="og:image"]')||{}).content||'';
+    var prices=[];
+    var els=document.querySelectorAll('div,span');
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(el.children.length>2)continue;
+      var txt=(el.innerText||'').trim();
+      if(txt.indexOf('₫')!==-1&&txt.length<30){
+        var ms=txt.match(/\\d[\\d.,]*/g);
+        if(ms){
+          for(var j=0;j<ms.length;j++){
+            var n=parseInt(ms[j].replace(/[^\\d]/g,''),10);
+            if(n>=1000&&n<500000000)prices.push(n);
+          }
+        }
+      }
+    }
+    var minPrice=prices.length?Math.min.apply(null,prices):'';
+    var target=${JSON.stringify(adminPageUrl)}+'?import_url='+encodeURIComponent(cleanUrl)+'&title='+encodeURIComponent(title)+'&image='+encodeURIComponent(image)+'&price='+encodeURIComponent(String(minPrice));
+    window.open(target,'_blank');
+  })();`;
+  return `javascript:${fnBody.replace(/\s*\n\s*/g, "")}`;
+}
+
+function setupBookmarklet() {
+  const code = buildBookmarkletCode();
+  if (els.bookmarkletLink) {
+    els.bookmarkletLink.href = code;
+  }
+}
+
+function handleBookmarkletImport() {
+  if (bookmarkletHandled) return;
+  const params = new URLSearchParams(window.location.search);
+  const importUrl = params.get("import_url");
+  if (!importUrl) return;
+  bookmarkletHandled = true;
+
+  const title = params.get("title") || "";
+  const image = params.get("image") || "";
+  const price = params.get("price") || "";
+
+  els.shopeeUrlInput.value = importUrl;
+  els.manualFields.classList.remove("hidden");
+  if (title) els.manualTitle.value = title;
+  if (image) els.manualImage.value = image;
+  if (price && /^\d+$/.test(price)) els.manualPrice.value = price;
+
+  // Sinh luôn link an_redir ở khung tạo link nhanh
+  const directIds = extractShopAndItemId(importUrl);
+  if (directIds) {
+    const cleanUrl = buildCleanShopeeUrl(directIds.shopId, directIds.itemId);
+    const subId = sanitizeSubId(els.quickSubIdInput.value || "admin", "admin");
+    els.quickLinkInput.value = cleanUrl;
+    els.quickCleanUrl.textContent = cleanUrl;
+    els.quickAffiliateOutput.value = buildShopeeAffiliateUrl(cleanUrl, currentAffiliateId, subId);
+    els.quickLinkResult.classList.remove("hidden");
+    quickResolvedState = { cleanUrl, subId };
+  }
+
+  window.history.replaceState({}, document.title, window.location.pathname);
+  els.addProductForm.scrollIntoView({ behavior: "smooth", block: "center" });
+  showToast("Đã nhận dữ liệu từ Shopee Bookmarklet! Kiểm tra rồi bấm Lưu.", "success");
+}
 
 function populateCategories() {
   els.categoryInput.innerHTML = SITE_CONFIG.defaultCategories
@@ -300,6 +378,7 @@ async function renderAuthState(session) {
 
   await checkAdminPermission(user);
   await loadAdminData();
+  handleBookmarkletImport();
 }
 
 function bindEvents() {
@@ -430,6 +509,21 @@ function bindEvents() {
     } finally {
       els.quickSaveBtn.disabled = false;
       els.quickSaveBtn.textContent = "Lưu lên trang chủ";
+    }
+  });
+
+  els.bookmarkletLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    showToast("Hãy kéo nút cam này thả lên thanh Bookmark của Chrome để dùng!", "info");
+  });
+
+  els.copyBookmarkletBtn.addEventListener("click", async () => {
+    const code = buildBookmarkletCode();
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast("Đã copy mã Bookmarklet! Tạo bookmark mới và dán vào ô URL.", "success");
+    } catch {
+      showToast("Không thể copy tự động.", "warning");
     }
   });
 
@@ -636,6 +730,7 @@ function bindEvents() {
 
 async function init() {
   populateCategories();
+  setupBookmarklet();
   bindEvents();
 
   if (!isSupabaseConfigured() || !supabase) {

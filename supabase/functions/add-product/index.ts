@@ -75,6 +75,20 @@ function slugify(text: string): string {
     .slice(0, 120) || "san-pham-shopee";
 }
 
+function extractTitleFromSlug(rawUrl: string): string | null {
+  const match = rawUrl.match(/shopee\.vn\/([^/?#]+)-i\.\d+\.\d+/i);
+  if (!match || !match[1]) return null;
+  let slug = match[1];
+  try {
+    slug = decodeURIComponent(slug);
+  } catch {
+    // ignore
+  }
+  const words = slug.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!words || /^product$/i.test(words)) return null;
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function parseNumericPrice(val: unknown): number | null {
   if (val === null || val === undefined || val === "") return null;
   const num = Number(String(val).replace(/[^\d.-]/g, ""));
@@ -238,6 +252,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const { cleanUrl, shopId, itemId } = await resolveShopeeUrl(body.url);
+    const slugTitle = extractTitleFromSlug(body.url);
 
     // Đọc shopee_affiliate_id từ app_settings
     const { data: settingRow } = await userClient
@@ -253,7 +268,7 @@ Deno.serve(async (req: Request) => {
     const needsScrape = !body.manual_title || body.manual_price === undefined;
     const scraped = needsScrape ? await tryFetchBasicMetadata(cleanUrl) : { title: null, image_url: null, price: null };
 
-    const title = (body.manual_title?.trim() || scraped.title || `Sản phẩm Shopee #${itemId}`).trim();
+    const title = (body.manual_title?.trim() || scraped.title || slugTitle || `Sản phẩm Shopee #${itemId}`).trim();
     const currentPrice =
       body.manual_price !== undefined
         ? (parseNumericPrice(body.manual_price) ?? 0)
